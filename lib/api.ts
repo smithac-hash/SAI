@@ -6,7 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // - iOS simulator: http://localhost:5000
 // - Physical phone: http://YOUR_COMPUTER_IPV4:5000
 // Replace the value below with your computer's IPv4 address when testing on a phone.
-export const API_BASE_URL = 'http://192.168.88.7:8082';
+export const API_BASE_URL = 'http://192.168.1.3:8082';
 
 const TOKEN_KEY = '@sai/authToken';
 const USER_KEY = '@sai/authUser';
