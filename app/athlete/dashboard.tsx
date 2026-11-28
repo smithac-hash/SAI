@@ -298,7 +298,9 @@ export default function AthleteDashboard() {
   const navigateToHistory = () => {
     router.push('/history' as any);
   };
-
+  const navigateToRecommendations = () => {
+  router.push('/recommendations' as any);
+};
   const SectionHeading = ({
     title,
     subtitle,
@@ -489,6 +491,23 @@ export default function AthleteDashboard() {
           </View>
           <Text style={styles.chevron}>›</Text>
         </Pressable>
+        <Pressable
+  style={styles.actionRow}
+  onPress={navigateToRecommendations}
+  accessibilityRole="button"
+  accessibilityLabel="Sports Recommendations"
+>
+  <View style={styles.actionIcon}>
+    <Text>🏆</Text>
+  </View>
+  <View style={{ flex: 1 }}>
+    <Text style={styles.actionTitle}>Sports Recommendations</Text>
+    <Text style={styles.actionDescription}>
+      Discover sports that may suit your assessment results.
+    </Text>
+  </View>
+  <Text style={styles.chevron}>›</Text>
+</Pressable>
       </View>
     </>
   );

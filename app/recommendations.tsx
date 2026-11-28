@@ -20,70 +20,22 @@ import {
 
 const INTERESTS_KEY = '@sai/sport_interests';
 
-const SPORTS = [
-  {
-    name: 'Football',
-    tests: ['Agility', 'High Knees', 'Squats', 'Vertical Jump', 'Wall Sit'],
-    reason: 'Agility, repeated movement, lower-body endurance and explosive power can support football.',
-  },
-  {
-    name: 'Badminton',
-    tests: ['Agility', 'High Knees', 'Vertical Jump', 'Squats'],
-    reason: 'Quick changes of direction, repeated movement and explosive leg power are useful foundations.',
-  },
-  {
-    name: 'Basketball',
-    tests: ['Vertical Jump', 'Agility', 'High Knees', 'Squats', 'Plank'],
-    reason: 'Jumping ability, movement, core stability and lower-body endurance are relevant physical qualities.',
-  },
-  {
-    name: 'Volleyball',
-    tests: ['Vertical Jump', 'Squats', 'Plank', 'Wall Sit', 'Agility'],
-    reason: 'Jumping power, core stability and lower-body endurance are useful physical foundations.',
-  },
-  {
-    name: 'Athletics',
-    tests: ['Vertical Jump', 'High Knees', 'Squats', 'Agility'],
-    reason: 'Explosive power, repeated leg movement and lower-body performance can be relevant to some athletics events.',
-  },
-  {
-    name: 'Swimming',
-    tests: ['Push-ups', 'Plank', 'Squats', 'Wall Sit'],
-    reason: 'Upper-body muscular endurance and core stability can support swimming preparation. Swimming ability needs a separate pool assessment.',
-  },
-  {
-    name: 'Cricket',
-    tests: ['Agility', 'High Knees', 'Vertical Jump', 'Push-ups', 'Plank'],
-    reason: 'Movement, coordination-related fitness, upper-body endurance and explosive power can support different cricket roles.',
-  },
-  {
-    name: 'Gymnastics',
-    tests: ['Push-ups', 'Plank', 'Squats', 'Vertical Jump', 'Wall Sit'],
-    reason: 'Upper-body endurance, core stability and lower-body control are useful foundations. Flexibility and skill testing are also important.',
-  },
-  {
-    name: 'Tennis',
-    tests: ['Agility', 'High Knees', 'Squats', 'Vertical Jump', 'Plank'],
-    reason: 'Agility, repeated movement, lower-body power and core stability are relevant physical qualities.',
-  },
-  {
-    name: 'Hockey',
-    tests: ['Agility', 'High Knees', 'Squats', 'Wall Sit', 'Plank'],
-    reason: 'Agility, repeated movement, lower-body endurance and core stability can support hockey.',
-  },
-  {
-    name: 'Cycling',
-    tests: ['Squats', 'Wall Sit', 'Plank', 'High Knees'],
-    reason: 'Lower-body muscular endurance and core stability are useful foundations. Cycling endurance needs a cycling-specific test.',
-  },
-  {
-    name: 'Wrestling',
-    tests: ['Push-ups', 'Squats', 'Plank', 'Wall Sit', 'Agility'],
-    reason: 'Upper-body and lower-body muscular endurance, core stability and movement are relevant physical qualities.',
-  },
-];
+type Metric = {
+  test: string;
+  target: number;
+  unit: 'reps' | 'seconds' | 'cm' | 'agility';
+  weight?: number;
+};
+
+type Sport = {
+  name: string;
+  tests: string[];
+  reason: string;
+  development: string;
+};
 
 const TESTS = [
+  'Height',
   'Squats',
   'Push-ups',
   'Vertical Jump',
@@ -93,14 +45,146 @@ const TESTS = [
   'Agility',
 ];
 
-type Sport = (typeof SPORTS)[number];
+const METRICS: Metric[] = [
+  { test: 'Squats', target: 40, unit: 'reps' },
+  { test: 'Push-ups', target: 25, unit: 'reps' },
+  { test: 'Vertical Jump', target: 50, unit: 'cm' },
+  { test: 'Plank', target: 90, unit: 'seconds' },
+  { test: 'Wall Sit', target: 90, unit: 'seconds' },
+  { test: 'High Knees', target: 40, unit: 'reps' },
+  { test: 'Agility', target: 10, unit: 'agility' },
+];
+
+const SPORTS: Sport[] = [
+  {
+    name: 'Football',
+    tests: ['Agility', 'High Knees', 'Squats', 'Vertical Jump', 'Wall Sit'],
+    reason: 'Football requires quick movement, repeated running, lower-body power and endurance.',
+    development: 'Work on sprinting, change-of-direction drills, ball control and match fitness.',
+  },
+  {
+    name: 'Badminton',
+    tests: ['Agility', 'High Knees', 'Vertical Jump', 'Squats'],
+    reason: 'Fast footwork, explosive movement and repeated short bursts are important.',
+    development: 'Practise court footwork, reaction drills, lunges and repeated rallies.',
+  },
+  {
+    name: 'Basketball',
+    tests: ['Vertical Jump', 'Agility', 'High Knees', 'Squats', 'Plank'],
+    reason: 'Jumping power, movement, core stability and repeated effort support basketball.',
+    development: 'Practise jumping, lateral movement, dribbling and shooting skills.',
+  },
+  {
+    name: 'Volleyball',
+    tests: ['Vertical Jump', 'Squats', 'Plank', 'Wall Sit', 'Agility'],
+    reason: 'Jumping, lower-body power, core stability and quick movement are useful.',
+    development: 'Develop jumping technique, landing control, serving and court movement.',
+  },
+  {
+    name: 'Athletics',
+    tests: ['Vertical Jump', 'High Knees', 'Squats', 'Agility'],
+    reason: 'Explosive power, leg movement and speed-related fitness are relevant to several events.',
+    development: 'Identify a suitable event and practise event-specific running, jumping or throwing.',
+  },
+  {
+    name: 'Swimming',
+    tests: ['Push-ups', 'Plank', 'Squats', 'Wall Sit'],
+    reason: 'Upper-body muscular endurance and core stability can support swimming preparation.',
+    development: 'Get a swimming-specific assessment and develop technique, breathing and water confidence.',
+  },
+  {
+    name: 'Cricket',
+    tests: ['Agility', 'High Knees', 'Vertical Jump', 'Push-ups', 'Plank'],
+    reason: 'Movement, repeated effort, upper-body endurance and explosive power support different roles.',
+    development: 'Practise batting, bowling or fielding skills alongside speed and coordination drills.',
+  },
+  {
+    name: 'Gymnastics',
+    tests: ['Push-ups', 'Plank', 'Squats', 'Vertical Jump', 'Wall Sit'],
+    reason: 'Strength, core control and lower-body control are useful physical foundations.',
+    development: 'Work with a qualified coach on flexibility, balance, body control and safe basic skills.',
+  },
+  {
+    name: 'Tennis',
+    tests: ['Agility', 'High Knees', 'Squats', 'Vertical Jump', 'Plank'],
+    reason: 'Quick changes of direction, repeated movement and core stability are relevant.',
+    development: 'Practise court movement, reaction time, stroke technique and repeated rallies.',
+  },
+  {
+    name: 'Hockey',
+    tests: ['Agility', 'High Knees', 'Squats', 'Wall Sit', 'Plank'],
+    reason: 'Agility, repeated movement, lower-body endurance and core stability can support hockey.',
+    development: 'Practise stick control, low-position movement, acceleration and match fitness.',
+  },
+  {
+    name: 'Cycling',
+    tests: ['Squats', 'Wall Sit', 'Plank', 'High Knees'],
+    reason: 'Lower-body muscular endurance and core stability are useful foundations.',
+    development: 'Use a cycling-specific assessment and gradually develop riding endurance.',
+  },
+  {
+    name: 'Wrestling',
+    tests: ['Push-ups', 'Squats', 'Plank', 'Wall Sit', 'Agility'],
+    reason: 'Upper-body and lower-body strength endurance, core stability and movement are relevant.',
+    development: 'Practise coached technique, mobility, safe strength training and conditioning.',
+  },
+];
+
+function getLatest(items: TestResult[], test: string) {
+  return items.find((item) => item.test === test);
+}
+
+function getMetricScore(result: TestResult, metric: Metric): number | null {
+  const value = Number(result.value);
+  if (!Number.isFinite(value) || value < 0) return null;
+
+  const unit = String(result.unit || '').toLowerCase();
+
+  if (metric.unit === 'reps') {
+    if (!/rep|count|times|nos?/.test(unit)) return null;
+    return Math.min(100, (value / metric.target) * 100);
+  }
+
+  if (metric.unit === 'seconds') {
+    if (!/sec|second|s\b/.test(unit)) return null;
+    return Math.min(100, (value / metric.target) * 100);
+  }
+
+  if (metric.unit === 'cm') {
+    let cm = value;
+
+    if (/inch|inches|\bin\b/.test(unit)) {
+      cm = value * 2.54;
+    } else if (!/cm|centimet/.test(unit)) {
+      return null;
+    }
+
+    return Math.min(100, (cm / metric.target) * 100);
+  }
+
+  if (metric.unit === 'agility') {
+    if (!/sec|second|s\b/.test(unit)) return null;
+
+    // Lower completion time is better.
+    // This is a provisional prototype scale, not an official standard.
+    return Math.max(0, Math.min(100, ((30 - value) / 20) * 100));
+  }
+
+  return null;
+}
+
+function getPerformanceLabel(score: number) {
+  if (score >= 80) return 'Promising result';
+  if (score >= 55) return 'Developing result';
+  return 'Improvement area';
+}
 
 export default function RecommendationsScreen() {
   const [items, setItems] = useState<TestResult[]>([]);
   const [profile, setProfile] = useState<Athlete | null>(null);
   const [selectedSports, setSelectedSports] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showAllSports, setShowAllSports] = useState(false);
+  const [showAll, setShowAll] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -120,11 +204,11 @@ export default function RecommendationsScreen() {
 
           setItems(results);
           setProfile(athlete);
-          setSelectedSports(
-            savedInterests ? JSON.parse(savedInterests) : [],
-          );
+
+          const parsed = savedInterests ? JSON.parse(savedInterests) : [];
+          setSelectedSports(Array.isArray(parsed) ? parsed : []);
         } catch (error) {
-          console.error('Could not load recommendations:', error);
+          console.error('Could not load recommendation data:', error);
         } finally {
           if (active) setLoading(false);
         }
@@ -140,12 +224,10 @@ export default function RecommendationsScreen() {
 
   const latestResults = TESTS.map((test) => ({
     test,
-    result: items.find((item) => item.test === test),
+    result: getLatest(items, test),
   }));
 
-  const completedTests = latestResults.filter(
-    (item) => item.result,
-  ).length;
+  const completedTests = latestResults.filter(({ result }) => !!result).length;
 
   const toggleInterest = async (sportName: string) => {
     const updated = selectedSports.includes(sportName)
@@ -155,36 +237,85 @@ export default function RecommendationsScreen() {
     setSelectedSports(updated);
 
     try {
-      await AsyncStorage.setItem(
-        INTERESTS_KEY,
-        JSON.stringify(updated),
-      );
+      await AsyncStorage.setItem(INTERESTS_KEY, JSON.stringify(updated));
     } catch (error) {
       console.error('Could not save sports interests:', error);
     }
   };
 
-  const getSportEvidence = (sport: Sport) => {
-    return sport.tests.filter((test) =>
-      items.some((item) => item.test === test),
+  const getSportAnalysis = (sport: Sport) => {
+    const available = sport.tests
+      .map((test) => {
+        const metric = METRICS.find((item) => item.test === test);
+        const result = getLatest(items, test);
+
+        if (!metric || !result) return null;
+
+        const score = getMetricScore(result, metric);
+        if (score === null) return null;
+
+        return { test, result, score };
+      })
+      .filter(
+        (item): item is { test: string; result: TestResult; score: number } =>
+          item !== null,
+      );
+
+    const missing = sport.tests.filter(
+      (test) => !available.some((item) => item.test === test),
     );
+
+    const score =
+      available.length > 0
+        ? Math.round(
+            available.reduce((total, item) => total + item.score, 0) /
+              available.length,
+          )
+        : null;
+
+    return { available, missing, score };
   };
 
-  const rankedSports = [...SPORTS].sort((a, b) => {
-    const aEvidence = getSportEvidence(a).length;
-    const bEvidence = getSportEvidence(b).length;
+  const rankedSports = SPORTS.map((sport) => ({
+    sport,
+    analysis: getSportAnalysis(sport),
+    interested: selectedSports.includes(sport.name),
+  }))
+    .filter((item) => item.analysis.available.length > 0)
+    .sort((a, b) => {
+      const scoreDifference =
+        (b.analysis.score ?? 0) - (a.analysis.score ?? 0);
 
-    if (aEvidence !== bEvidence) return bEvidence - aEvidence;
+      if (scoreDifference !== 0) return scoreDifference;
 
-    const aInterest = selectedSports.includes(a.name) ? 1 : 0;
-    const bInterest = selectedSports.includes(b.name) ? 1 : 0;
+      if (a.interested !== b.interested) {
+        return a.interested ? -1 : 1;
+      }
 
-    return bInterest - aInterest;
-  });
+      return b.analysis.available.length - a.analysis.available.length;
+    });
 
-  const recommendations = rankedSports.filter(
-    (sport) => getSportEvidence(sport).length > 0,
+  const strengths = METRICS.map((metric) => {
+    const result = getLatest(items, metric.test);
+    if (!result) return null;
+
+    const score = getMetricScore(result, metric);
+    if (score === null) return null;
+
+    return { ...metric, result, score };
+  }).filter(
+    (
+      item,
+    ): item is Metric & { result: TestResult; score: number } => item !== null,
   );
+
+  const improvementAreas = strengths
+    .filter((item) => item.score < 55)
+    .sort((a, b) => a.score - b.score);
+
+  const promisingAreas = strengths
+    .filter((item) => item.score >= 80)
+    .sort((a, b) => b.score - a.score);
 
   if (loading) {
     return (
@@ -194,9 +325,7 @@ export default function RecommendationsScreen() {
           color="#2563EB"
           style={{ marginTop: 50 }}
         />
-        <Text style={styles.loadingText}>
-          Analysing your assessment results...
-        </Text>
+        <Text style={styles.loadingText}>Analysing your results...</Text>
       </SafeAreaView>
     );
   }
@@ -210,21 +339,16 @@ export default function RecommendationsScreen() {
 
         <Text style={styles.title}>Sports Recommendations</Text>
         <Text style={styles.subtitle}>
-          Explore sports using your fitness assessments and personal interests.
+          Explore sports using your fitness results, athlete profile and personal
+          interests.
         </Text>
 
         <View style={styles.summaryCard}>
-          <Text style={styles.sectionTitle}>
-            Your assessment coverage
-          </Text>
-
+          <Text style={styles.sectionTitle}>Your assessment coverage</Text>
           <Text style={styles.bigNumber}>
             {completedTests}/{TESTS.length}
           </Text>
-
-          <Text style={styles.muted}>
-            Fitness assessments completed
-          </Text>
+          <Text style={styles.muted}>Assessments completed</Text>
 
           <View style={styles.progressTrack}>
             <View
@@ -235,21 +359,16 @@ export default function RecommendationsScreen() {
             />
           </View>
 
-          {profile?.age ? (
-            <Text style={styles.muted}>
-              Athlete age: {profile.age}
-            </Text>
-          ) : (
-            <Text style={styles.muted}>
-              Add your age to your athlete profile for future age-based comparisons.
-            </Text>
-          )}
+          <Text style={styles.muted}>
+            Athlete age: {profile?.age || 'Not provided'}
+          </Text>
+          <Text style={styles.muted}>
+            Gender: {profile?.gender || 'Not provided'}
+          </Text>
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>
-            Your fitness assessment results
-          </Text>
+          <Text style={styles.sectionTitle}>Your assessment results</Text>
 
           {latestResults.map(({ test, result }) => (
             <View key={test} style={styles.resultRow}>
@@ -275,13 +394,80 @@ export default function RecommendationsScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>
-            Which sports do you enjoy?
+          <Text style={styles.sectionTitle}>Your fitness profile</Text>
+          <Text style={styles.muted}>
+            These estimates compare each result with a provisional prototype
+            target. They are not age- or gender-adjusted standards.
           </Text>
 
+          {strengths.length === 0 ? (
+            <Text style={styles.body}>
+              Complete more assessments to build your fitness profile.
+            </Text>
+          ) : (
+            strengths.map((item) => (
+              <View key={item.test} style={styles.metricBlock}>
+                <View style={styles.metricHeader}>
+                  <Text style={styles.resultName}>{item.test}</Text>
+                  <Text style={styles.metricScore}>{Math.round(item.score)}%</Text>
+                </View>
+
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      { width: `${item.score}%` },
+                    ]}
+                  />
+                </View>
+
+                <Text style={styles.muted}>
+                  {item.result.value} {item.result.unit} ·{' '}
+                  {getPerformanceLabel(item.score)}
+                </Text>
+              </View>
+            ))
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Your promising areas</Text>
+          {promisingAreas.length === 0 ? (
+            <Text style={styles.body}>
+              No results have reached the prototype's promising range yet.
+              Keep training and completing assessments.
+            </Text>
+          ) : (
+            promisingAreas.map((item) => (
+              <Text key={item.test} style={styles.body}>
+                ✓ {item.test}: {Math.round(item.score)}% of the prototype target
+              </Text>
+            ))
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Areas to develop</Text>
+          {improvementAreas.length === 0 ? (
+            <Text style={styles.body}>
+              No measured areas are currently below the prototype's development
+              threshold, or more tests are needed.
+            </Text>
+          ) : (
+            improvementAreas.map((item) => (
+              <Text key={item.test} style={styles.body}>
+                • {item.test}: practise this fitness quality progressively and
+                retest under the same conditions.
+              </Text>
+            ))
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Which sports do you enjoy?</Text>
           <Text style={styles.muted}>
-            Select all the sports you are interested in. Your interests help
-            personalise the recommendations.
+            Select the sports you are interested in. Your preferences help
+            personalise the ranking when scores are similar.
           </Text>
 
           <View style={styles.sportsGrid}>
@@ -316,90 +502,95 @@ export default function RecommendationsScreen() {
           </Text>
         </View>
 
-        <Text style={styles.sectionTitle}>
-          Sports worth exploring
-        </Text>
-
+        <Text style={styles.sectionTitle}>Your sport matches</Text>
         <Text style={styles.muted}>
-          These suggestions show how your completed tests relate to the
-          physical demands of different sports. They are not talent scores.
+          Ranked using the available relevant fitness results. Each score is a
+          provisional matching estimate, not a talent prediction.
         </Text>
 
-        {recommendations.length === 0 ? (
+        {rankedSports.length === 0 ? (
           <View style={styles.card}>
-            <Text style={styles.heading}>
-              Complete your first assessment
-            </Text>
+            <Text style={styles.heading}>Complete your first fitness test</Text>
             <Text style={styles.body}>
-              Your sports recommendations will appear here after you complete
-              at least one fitness assessment.
+              Your sport matches will appear after you complete an assessment
+              relevant to at least one sport.
             </Text>
           </View>
         ) : (
-          recommendations
-            .slice(0, showAllSports ? recommendations.length : 5)
-            .map((sport, index) => {
-              const evidence = getSportEvidence(sport);
-              const interested = selectedSports.includes(sport.name);
-
-              return (
-                <View key={sport.name} style={styles.card}>
-                  <View style={styles.sportHeader}>
-                    <Text style={styles.heading}>
-                      {index + 1}. {sport.name}
-                    </Text>
-
-                    {interested && (
-                      <Text style={styles.interestTag}>
-                        Your interest
-                      </Text>
-                    )}
-                  </View>
-
-                  <Text style={styles.body}>{sport.reason}</Text>
-
-                  <Text style={styles.evidenceTitle}>
-                    Supporting completed assessments
+          rankedSports
+            .slice(0, showAll ? rankedSports.length : 5)
+            .map(({ sport, analysis, interested }, index) => (
+              <View key={sport.name} style={styles.card}>
+                <View style={styles.sportHeader}>
+                  <Text style={styles.heading}>
+                    {index + 1}. {sport.name}
                   </Text>
-
-                  <View style={styles.evidenceList}>
-                    {evidence.map((test) => (
-                      <Text key={test} style={styles.evidenceItem}>
-                        ✓ {test}
-                      </Text>
-                    ))}
-                  </View>
-
-                  <Text style={styles.muted}>
-                    {evidence.length} of {sport.tests.length} relevant
-                    assessment types completed
-                  </Text>
+                  {interested && (
+                    <Text style={styles.interestTag}>Your interest</Text>
+                  )}
                 </View>
-              );
-            })
+
+                <Text style={styles.matchScore}>
+                  {analysis.score}/100 provisional match
+                </Text>
+
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      { width: `${analysis.score ?? 0}%` },
+                    ]}
+                  />
+                </View>
+
+                <Text style={styles.body}>{sport.reason}</Text>
+
+                <Text style={styles.evidenceTitle}>Supporting results</Text>
+                {analysis.available.map((item) => (
+                  <Text key={item.test} style={styles.body}>
+                    ✓ {item.test}: {item.result.value} {item.result.unit}
+                  </Text>
+                ))}
+
+                {analysis.missing.length > 0 && (
+                  <>
+                    <Text style={styles.evidenceTitle}>
+                      More assessments needed
+                    </Text>
+                    <Text style={styles.muted}>
+                      {analysis.missing.join(', ')}
+                    </Text>
+                  </>
+                )}
+
+                <Text style={styles.evidenceTitle}>Development suggestion</Text>
+                <Text style={styles.body}>{sport.development}</Text>
+              </View>
+            ))
         )}
 
-        {recommendations.length > 5 && (
+        {rankedSports.length > 5 && (
           <Pressable
             style={styles.moreButton}
-            onPress={() => setShowAllSports(!showAllSports)}
+            onPress={() => setShowAll(!showAll)}
           >
             <Text style={styles.moreButtonText}>
-              {showAllSports ? 'Show fewer sports' : 'View all recommendations'}
+              {showAll ? 'Show fewer sports' : 'View all sport matches'}
             </Text>
           </Pressable>
         )}
 
         <View style={styles.noteCard}>
-          <Text style={styles.sectionTitle}>
-            Important assessment note
-          </Text>
+          <Text style={styles.sectionTitle}>Important scoring note</Text>
           <Text style={styles.body}>
-            These are preliminary fitness-based suggestions. Completed test
-            results show available evidence, not necessarily high performance.
-            Reliable performance ratings require suitable age-specific
-            benchmarks. Sport-specific skills, health, coaching and personal
-            preference should also be considered.
+            Prototype targets are used to make the first version's scoring
+            transparent. They are not validated athletic standards and are not
+            adjusted for age, gender or body size. Height is displayed as
+            profile context but does not increase or decrease a sport score.
+            These tests do not measure sport-specific skill, technique,
+            flexibility, swimming ability or actual match performance. A
+            qualified coach and sport-specific assessments should be used
+            before making talent or selection decisions.
           </Text>
         </View>
       </ScrollView>
@@ -452,7 +643,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#CBD5E1',
     borderRadius: 10,
     overflow: 'hidden',
-    marginVertical: 12,
+    marginVertical: 9,
   },
   progressFill: {
     height: 9,
@@ -477,6 +668,7 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '800',
     color: '#14213D',
+    flexShrink: 1,
   },
   body: {
     color: '#475569',
@@ -557,22 +749,26 @@ const styles = StyleSheet.create({
     color: '#14213D',
     fontWeight: '700',
     marginTop: 15,
-    marginBottom: 7,
+    marginBottom: 5,
     fontSize: 13,
   },
-  evidenceList: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 7,
+  metricBlock: {
+    marginTop: 15,
   },
-  evidenceItem: {
-    color: '#166534',
-    backgroundColor: '#F0FDF4',
-    borderRadius: 8,
-    padding: 7,
-    fontSize: 12,
-    fontWeight: '600',
+  metricHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  metricScore: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#2563EB',
+  },
+  matchScore: {
+    color: '#2563EB',
+    fontWeight: '800',
+    marginTop: 12,
   },
   moreButton: {
     padding: 15,
