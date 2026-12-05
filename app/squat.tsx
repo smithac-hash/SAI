@@ -16,15 +16,20 @@ import {
 } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
 type SquatStage = 'standing' | 'descending' | 'bottom' | 'ascending';
-type TestPhase = 'ready' | 'countdown' | 'running' | 'completed';
+type TestPhase = 'ready' | 'countdown' | 'running' | 'identity-paused' | 'completed';
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
 >[0];
 
 const TEST_DURATION = 30;
+const ASSESSMENT_NAME = 'Squats';
+const FACE_MISSING_GRACE_MS = 30_000;
+const REQUIRED_CONSECUTIVE_MISMATCHES = 1;
 
 export default function SquatScreen() {
   const [permission, requestPermission] = useCameraPermissions();
@@ -39,12 +44,99 @@ export default function SquatScreen() {
   const [timeLeft, setTimeLeft] = useState(TEST_DURATION);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [averageAngle, setAverageAngle] = useState<number | null>(null);
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
 
   const stageRef = useRef<SquatStage>('standing');
   const phaseRef = useRef<TestPhase>('ready');
   const startTimeRef = useRef<number | null>(null);
   const angleSumRef = useRef(0);
   const angleCountRef = useRef(0);
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const mismatchCountRef = useRef(0);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<'countdown' | 'running'>('running');
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const totalPausedMsRef = useRef(0);
+
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (current !== 'countdown' && current !== 'running') return;
+
+    pausedFromPhaseRef.current = current;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    setPoseStatus('Assessment paused for identity verification');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const currentPhase = phaseRef.current;
+    if (
+      currentPhase !== 'countdown' &&
+      currentPhase !== 'running' &&
+      currentPhase !== 'identity-paused'
+    ) return;
+    if (verifyingFaceRef.current) return;
+
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      mismatchCountRef.current = 0;
+      setIdentityStatus('verified');
+      setIdentityMessage(
+        phaseRef.current === 'identity-paused'
+          ? 'Your identity is confirmed. You can resume the assessment.'
+          : 'Identity confirmed. Monitoring continues during the assessment.'
+      );
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.status === 401 &&
+        error.message.toLowerCase().includes('face did not match')
+      ) {
+        mismatchCountRef.current += 1;
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected. Please return to the camera.');
+        if (mismatchCountRef.current >= REQUIRED_CONSECUTIVE_MISMATCHES) {
+          pauseForIdentity('A different person appears to be using this assessment.');
+        }
+      } else {
+        mismatchCountRef.current = 0;
+        // A 422 generally means no usable face was found. Network/service errors
+        // are also treated as inconclusive, never as proof of a different person.
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Turn towards the camera when possible.');
+        const lastVerified = lastVerifiedAtRef.current;
+        if (
+          lastVerified !== null &&
+          Date.now() - lastVerified >= FACE_MISSING_GRACE_MS
+        ) {
+          pauseForIdentity('Your face has not been verifiable for 30 seconds. Please face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    if (pauseStartedAtRef.current !== null) {
+      totalPausedMsRef.current += Date.now() - pauseStartedAtRef.current;
+      pauseStartedAtRef.current = null;
+    }
+    const nextPhase = pausedFromPhaseRef.current;
+    phaseRef.current = nextPhase;
+    setPhase(nextPhase);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    setPoseStatus(nextPhase === 'running' ? 'Test in progress!' : 'Get ready!');
+  };
 
   const handlePose = (frame: PoseFrame) => {
     if (phaseRef.current !== 'running') return;
@@ -129,6 +221,14 @@ export default function SquatScreen() {
     setAverageAngle(null);
     setCameraError('');
     setPoseStatus('Get ready!');
+    verificationTokenRef.current = null;
+    verifyingFaceRef.current = false;
+    mismatchCountRef.current = 0;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    totalPausedMsRef.current = 0;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
 
     stageRef.current = 'standing';
     angleSumRef.current = 0;
@@ -141,13 +241,22 @@ export default function SquatScreen() {
 
   const finishTest = () => {
     if (phaseRef.current === 'completed') return;
+    if (!verificationTokenRef.current) {
+      // Do not create a result that the backend will reject for missing face proof.
+      phaseRef.current = 'ready';
+      setPhase('ready');
+      setIdentityStatus('idle');
+      setIdentityMessage('Assessment cancelled because identity was not verified.');
+      setPoseStatus('Waiting for pose...');
+      return;
+    }
 
     const elapsed = startTimeRef.current
       ? Math.min(
           TEST_DURATION,
           Math.max(
             0,
-            Math.round((Date.now() - startTimeRef.current) / 1000)
+            Math.round((Date.now() - startTimeRef.current - totalPausedMsRef.current - (pauseStartedAtRef.current !== null ? Date.now() - pauseStartedAtRef.current : 0)) / 1000)
           )
         )
       : 0;
@@ -172,8 +281,9 @@ export default function SquatScreen() {
     setAverageAngle(completedAverageAngle);
 
     void saveResult({
-      test: 'Squats',
+      test: ASSESSMENT_NAME,
       value: reps,
+      verificationToken: verificationTokenRef.current ?? undefined,
       unit: 'reps',
       details: {
         durationSeconds: elapsed,
@@ -197,6 +307,14 @@ export default function SquatScreen() {
     setAverageAngle(null);
     setCameraError('');
     setPoseStatus('Waiting for pose...');
+    verificationTokenRef.current = null;
+    verifyingFaceRef.current = false;
+    mismatchCountRef.current = 0;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    totalPausedMsRef.current = 0;
+    setIdentityStatus('idle');
+    setIdentityMessage('');
     stageRef.current = 'standing';
     startTimeRef.current = null;
     angleSumRef.current = 0;
@@ -210,6 +328,7 @@ export default function SquatScreen() {
 
     const timer = setInterval(() => {
       if (phaseRef.current === 'countdown') {
+        if (identityStatus !== 'verified') return;
         setCountdown(previous => {
           if (previous <= 1) {
             phaseRef.current = 'running';
@@ -234,7 +353,7 @@ export default function SquatScreen() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   const repsPerMinute =
     elapsedSeconds > 0
@@ -298,6 +417,11 @@ export default function SquatScreen() {
             <PoseCameraView
               style={styles.camera}
               isActive={phase !== 'completed'}
+              faceMonitoringEnabled={
+                phase === 'countdown' || phase === 'running' || phase === 'identity-paused'
+              }
+              faceFrameIntervalMs={5000}
+              onFaceFrame={handleFaceFrame}
               cameraFacing="front"
               frameLimit={15}
               callbackFps={10}
@@ -329,6 +453,8 @@ export default function SquatScreen() {
                   ? 'GET READY'
                   : phase === 'running'
                     ? 'TIME REMAINING'
+                    : phase === 'identity-paused'
+                    ? 'ASSESSMENT PAUSED'
                     : phase === 'completed'
                       ? 'TIME FINISHED'
                       : 'TEST DURATION'}
@@ -345,8 +471,11 @@ export default function SquatScreen() {
 
               {phase === 'countdown' && (
                 <Text style={styles.timerHint}>
-                  Starting soon...
+                  {identityStatus === 'verified' ? 'Starting soon...' : 'Waiting for identity confirmation...'}
                 </Text>
+              )}
+              {phase === 'identity-paused' && (
+                <Text style={styles.timerHint}>Your remaining time is saved until you resume.</Text>
               )}
             </View>
 
@@ -380,6 +509,18 @@ export default function SquatScreen() {
               </Text>
             </View>
 
+            {(phase === 'countdown' || phase === 'running' || phase === 'identity-paused') && (
+              <View style={styles.identityCard}>
+                <Text style={styles.identityTitle}>Athlete identity</Text>
+                <Text style={styles.identityText}>{identityMessage || 'Checking identity...'}</Text>
+                {phase === 'identity-paused' && identityStatus === 'verified' && (
+                  <Pressable style={styles.primaryButton} onPress={resumeTest}>
+                    <Text style={styles.primaryButtonText}>Resume Assessment</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+
             {phase === 'ready' && (
               <Pressable
                 style={styles.primaryButton}
@@ -391,7 +532,7 @@ export default function SquatScreen() {
               </Pressable>
             )}
 
-            {(phase === 'running' || phase === 'countdown') && (
+            {(phase === 'running' || phase === 'countdown' || phase === 'identity-paused') && (
               <Pressable
                 style={styles.stopButton}
                 onPress={finishTest}
@@ -673,6 +814,23 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '700',
+  },
+  identityCard: {
+    backgroundColor: '#FFFFFF',
+    padding: 16,
+    borderRadius: 14,
+    marginTop: 14,
+    gap: 8,
+  },
+  identityTitle: {
+    color: '#14213D',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  identityText: {
+    color: '#333333',
+    fontSize: 13,
+    lineHeight: 19,
   },
   reportCard: {
     backgroundColor: '#FFFFFF',

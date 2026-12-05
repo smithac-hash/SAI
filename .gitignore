@@ -35,8 +35,12 @@ build/
 
 # Local backup files
 current-changes-backup.patch
-*.patch
+# Keep our dependency patches in Git
+!patches/
+!patches/*.patch
 
 # Operating system files
 .DS_Store
 Thumbs.db
+
+android/app/debug.keystore

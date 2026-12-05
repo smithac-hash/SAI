@@ -16,14 +16,19 @@ import {
 } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
-type TestPhase = 'ready' | 'countdown' | 'running' | 'completed';
+type TestPhase = 'ready' | 'countdown' | 'running' | 'identity-paused' | 'completed';
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
 >[0];
 
 const TEST_DURATION = 30;
+const ASSESSMENT_NAME = 'Sit-ups';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
 
 // Adaptive thresholds are based on the angle range observed during the test.
 // This avoids requiring a fixed 150-degree lying position.
@@ -44,6 +49,8 @@ export default function SitupsScreen() {
 
   const [poseStatus, setPoseStatus] = useState('Waiting for pose...');
   const [cameraError, setCameraError] = useState('');
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
 
   const [phase, setPhase] = useState<TestPhase>('ready');
   const [countdown, setCountdown] = useState(3);
@@ -53,6 +60,11 @@ export default function SitupsScreen() {
 
   const repsRef = useRef(0);
   const phaseRef = useRef<TestPhase>('ready');
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<'countdown' | 'running'>('running');
+  const pauseStartedAtRef = useRef<number | null>(null);
   const countdownRef = useRef(3);
   const startTimeRef = useRef<number | null>(null);
 
@@ -67,6 +79,62 @@ export default function SitupsScreen() {
 
   const minHipAngleRef = useRef<number | null>(null);
   const maxHipAngleRef = useRef<number | null>(null);
+
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (current !== 'countdown' && current !== 'running') return;
+    pausedFromPhaseRef.current = current;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    setPoseStatus('Sit-ups assessment paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const current = phaseRef.current;
+    if (current !== 'countdown' && current !== 'running' && current !== 'identity-paused') return;
+    if (verifyingFaceRef.current) return;
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      setIdentityStatus('verified');
+      setIdentityMessage(phaseRef.current === 'identity-paused'
+        ? 'Identity confirmed. Press Resume to continue.'
+        : 'Identity confirmed. Monitoring continues during the assessment.');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401 && error.message.toLowerCase().includes('face did not match')) {
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected.');
+        pauseForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Turn towards the camera when possible.');
+        const lastVerified = lastVerifiedAtRef.current;
+        if (lastVerified !== null && Date.now() - lastVerified >= FACE_MISSING_GRACE_MS) {
+          pauseForIdentity('Your face has not been verifiable for 3 seconds. Please face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    const pausedFor = pauseStartedAtRef.current === null ? 0 : Date.now() - pauseStartedAtRef.current;
+    if (pausedFromPhaseRef.current === 'running' && startTimeRef.current !== null) {
+      startTimeRef.current += pausedFor;
+    }
+    pauseStartedAtRef.current = null;
+    phaseRef.current = pausedFromPhaseRef.current;
+    setPhase(pausedFromPhaseRef.current);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    setPoseStatus('Sit-ups assessment resumed.');
+  };
 
   const handlePose = (frame: PoseFrame) => {
     if (phaseRef.current !== 'running') return;
@@ -212,6 +280,11 @@ export default function SitupsScreen() {
     setAverageAngle(null);
 
     setCameraError('');
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
     setPoseStatus('Get ready — lie down sideways.');
 
     phaseRef.current = 'countdown';
@@ -219,7 +292,11 @@ export default function SitupsScreen() {
   };
 
   const finishTest = () => {
-    if (phaseRef.current === 'completed') return;
+    if (phaseRef.current === 'completed' || phaseRef.current === 'identity-paused') return;
+    if (!verificationTokenRef.current) {
+      setPoseStatus('Identity verification is required before saving this result.');
+      return;
+    }
 
     const elapsed = startTimeRef.current
       ? Math.min(
@@ -260,6 +337,7 @@ export default function SitupsScreen() {
     void saveResult({
       test: 'Sit-ups',
       value: repsRef.current,
+      verificationToken: verificationTokenRef.current,
       unit: 'reps',
       details: {
         durationSeconds: elapsed,
@@ -278,6 +356,11 @@ export default function SitupsScreen() {
   };
 
   const resetTest = () => {
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('idle');
+    setIdentityMessage('');
     phaseRef.current = 'ready';
 
     repsRef.current = 0;
@@ -316,6 +399,7 @@ export default function SitupsScreen() {
     if (phase !== 'countdown' && phase !== 'running') {
       return;
     }
+    if (identityStatus !== 'verified') return;
 
     const timer = setInterval(() => {
       if (phaseRef.current === 'countdown') {
@@ -345,7 +429,7 @@ export default function SitupsScreen() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   const repsPerMinute =
     elapsedSeconds > 0
@@ -403,6 +487,9 @@ export default function SitupsScreen() {
               cameraFacing="back"
               frameLimit={15}
               callbackFps={10}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               skeleton={{
                 color: '#22C55E',
                 jointRadius: 5,
@@ -431,7 +518,9 @@ export default function SitupsScreen() {
               <Text style={styles.timerLabel}>
                 {phase === 'countdown'
                   ? 'GET READY'
-                  : phase === 'running'
+                  : phase === 'identity-paused'
+                    ? 'PAUSED FOR IDENTITY CHECK'
+                    : phase === 'running'
                     ? 'TIME REMAINING'
                     : phase === 'completed'
                       ? 'TIME FINISHED'
@@ -503,6 +592,7 @@ export default function SitupsScreen() {
                   ? `${poseStatus}: ${cameraError}`
                   : poseStatus}
               </Text>
+              {!!identityMessage && <Text style={styles.statusText}>{identityMessage}</Text>}
             </View>
 
             {phase === 'ready' && (
@@ -513,6 +603,12 @@ export default function SitupsScreen() {
                 <Text style={styles.primaryButtonText}>
                   Start 30-Second Test
                 </Text>
+              </Pressable>
+            )}
+
+            {phase === 'identity-paused' && identityStatus === 'verified' && (
+              <Pressable style={styles.primaryButton} onPress={resumeTest}>
+                <Text style={styles.primaryButtonText}>Resume Test</Text>
               </Pressable>
             )}
 

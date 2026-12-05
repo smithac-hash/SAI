@@ -189,27 +189,69 @@ export default function AthleteDashboard() {
     }
   };
 
-  // Sync assessment results.
+  // Sync each verified result independently so one older/unverified result
+  // cannot block other valid assessment results.
   const syncResults = async () => {
     setSyncing(true);
 
     try {
       const results = await getResults();
 
-      const response = await apiRequest<{
-        message: string;
-        synced: number;
-      }>('/api/athletes/results/sync', {
-        method: 'POST',
-        body: { results },
-      });
+      if (!results.length) {
+        Alert.alert('Nothing to sync', 'You have no locally saved assessment results.');
+        return;
+      }
 
-      Alert.alert(
-        'Sync complete',
-        `${response.synced} assessment results synced to your account.`
-      );
+      let syncedCount = 0;
+      const skipped: string[] = [];
+      const failed: string[] = [];
+
+      for (const result of results) {
+        // Never create or borrow a token for an old result. Its assessment
+        // must be completed again with face verification to be eligible.
+        if (typeof result.verificationToken !== 'string' || !result.verificationToken) {
+          skipped.push(`${result.test}: face verification token missing`);
+          continue;
+        }
+
+        try {
+          const response = await apiRequest<{
+            message: string;
+            synced: number;
+          }>('/api/athletes/results/sync', {
+            method: 'POST',
+            body: { results: [result] },
+          });
+
+          syncedCount += response.synced || 0;
+        } catch (error) {
+          failed.push(
+            `${result.test}: ${
+              error instanceof Error ? error.message : 'Sync failed'
+            }`
+          );
+        }
+      }
 
       await loadDashboardData();
+
+      if (skipped.length === 0 && failed.length === 0) {
+        Alert.alert(
+          'Sync complete',
+          `${syncedCount} assessment results synced to your account.`
+        );
+        return;
+      }
+
+      const details = [
+        `${syncedCount} result(s) synced successfully.`,
+        skipped.length ? `${skipped.length} result(s) skipped because they have no face-verification token.` : '',
+        failed.length ? `${failed.length} result(s) could not be synced.` : '',
+        [...skipped, ...failed].slice(0, 8).join('\n'),
+        skipped.length + failed.length > 8 ? 'More results need attention.' : '',
+      ].filter(Boolean).join('\n\n');
+
+      Alert.alert('Sync partially complete', details);
     } catch (error) {
       Alert.alert(
         'Sync failed',

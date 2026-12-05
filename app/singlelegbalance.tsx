@@ -12,9 +12,15 @@ import { useCameraPermissions } from 'expo-camera';
 import { PoseCameraView } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
 type Side = 'left' | 'right';
-type Phase = 'ready' | 'countdown' | 'waiting' | 'balancing' | 'completed';
+type Phase = 'ready' | 'countdown' | 'waiting' | 'balancing' | 'identity-paused' | 'completed';
+const ASSESSMENT_NAME = 'Single-Leg Balance';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
+
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
 >[0];
@@ -64,15 +70,84 @@ export default function SingleLegBalanceScreen() {
   const [saving, setSaving] = useState(false);
   const [cameraError, setCameraError] = useState('');
 
-  const phaseRef = useRef<Phase>('ready');
+  const phaseRef = useRef<Phase>('ready');  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<Phase | null>(null);
+
   const sideRef = useRef<Side>('left');
   const startTimeRef = useRef<number | null>(null);
   const validFramesRef = useRef(0);
   const lostFramesRef = useRef(0);
   const savedRef = useRef(false);
 
+
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (!['countdown', 'waiting', 'balancing'].includes(current as any)) return;
+    pausedFromPhaseRef.current = current as any;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    setStatus('Assessment paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const current = phaseRef.current;
+    if (!['countdown', 'waiting', 'balancing'].includes(current as any) && current !== 'identity-paused') return;
+    if (verifyingFaceRef.current) return;
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      setIdentityStatus('verified');
+      setIdentityMessage(phaseRef.current === 'identity-paused'
+        ? 'Identity confirmed. Press Resume to continue.'
+        : 'Identity confirmed. Monitoring continues.');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401 &&
+          error.message.toLowerCase().includes('face did not match')) {
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected.');
+        pauseForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Face the camera.');
+        const last = lastVerifiedAtRef.current;
+        if (last !== null && Date.now() - last >= FACE_MISSING_GRACE_MS) {
+          pauseForIdentity('Your face has not been verifiable for 3 seconds. Face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    const pausedFor = pauseStartedAtRef.current === null ? 0 : Date.now() - pauseStartedAtRef.current;
+    if (pausedFromPhaseRef.current === 'balancing' && startTimeRef.current !== null) startTimeRef.current += pausedFor;
+    pauseStartedAtRef.current = null;
+    const next = pausedFromPhaseRef.current;
+    if (!next) return;
+    phaseRef.current = next;
+    setPhase(next);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    setStatus(next === 'balancing' ? 'Balance timing resumed — keep holding.' : next === 'waiting' ? 'Stand on your selected leg and lift the other foot.' : 'Get ready. Face the camera.');
+  };
+
   const finishTest = (reason: 'manual' | 'lost' | 'maximum' = 'manual') => {
-    if (phaseRef.current === 'ready' || phaseRef.current === 'completed') return;
+    if (phaseRef.current === 'ready' || phaseRef.current === 'completed' || phaseRef.current === 'identity-paused') return;
+    if (!verificationTokenRef.current) {
+      setStatus('Identity verification is required before saving this result.');
+      return;
+    }
 
     const startTime = startTimeRef.current;
     if (startTime === null) {
@@ -107,6 +182,7 @@ export default function SingleLegBalanceScreen() {
       test: 'Single-Leg Balance',
       value: finalSeconds,
       unit: 'seconds',
+      verificationToken: verificationTokenRef.current,
       details: {
         supportLeg: sideRef.current,
         raisedLeg: sideRef.current === 'left' ? 'right' : 'left',
@@ -217,6 +293,11 @@ export default function SingleLegBalanceScreen() {
     validFramesRef.current = 0;
     lostFramesRef.current = 0;
     savedRef.current = false;
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
   };
 
   const resetTest = () => {
@@ -231,10 +312,15 @@ export default function SingleLegBalanceScreen() {
     validFramesRef.current = 0;
     lostFramesRef.current = 0;
     savedRef.current = false;
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('idle');
+    setIdentityMessage('');
   };
 
   useEffect(() => {
-    if (phase !== 'countdown') return;
+    if (phase !== 'countdown' || identityStatus !== 'verified') return;
 
     const timer = setInterval(() => {
       setCountdown(value => {
@@ -250,10 +336,10 @@ export default function SingleLegBalanceScreen() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   useEffect(() => {
-    if (phase !== 'balancing') return;
+    if (phase !== 'balancing' || identityStatus !== 'verified') return;
 
     const timer = setInterval(() => {
       if (startTimeRef.current === null) return;
@@ -263,7 +349,7 @@ export default function SingleLegBalanceScreen() {
     }, 100);
 
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -293,7 +379,7 @@ export default function SingleLegBalanceScreen() {
             <PoseCameraView
               style={styles.camera}
               isActive={phase !== 'completed'}
-              cameraFacing="back"
+              cameraFacing="front"
               frameLimit={15}
               callbackFps={10}
               skeleton={{
@@ -303,6 +389,9 @@ export default function SingleLegBalanceScreen() {
                 minVisibility: 0.5,
                 bodyParts: ['torso', 'leftLeg', 'rightLeg'],
               }}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               onLandmark={handlePose}
               onInferenceError={error => {
                 setCameraError(error.code);
@@ -370,13 +459,19 @@ export default function SingleLegBalanceScreen() {
             <View style={styles.status}>
               <View style={[styles.dot, cameraError ? styles.waitingDot : styles.readyDot]} />
               <Text style={styles.statusText}>
-                {cameraError ? `${status}: ${cameraError}` : status}
+                {cameraError ? `${status}: ${cameraError}` : status}{'\n'}{identityMessage}
               </Text>
             </View>
 
             {phase === 'ready' && (
               <Pressable style={styles.primary} onPress={startTest}>
                 <Text style={styles.primaryText}>Start Balance Test</Text>
+              </Pressable>
+            )}
+
+            {phase === 'identity-paused' && identityStatus === 'verified' && (
+              <Pressable style={styles.primary} onPress={resumeTest}>
+                <Text style={styles.primaryText}>Resume Assessment</Text>
               </Pressable>
             )}
 

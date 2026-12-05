@@ -1,12 +1,9 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// IMPORTANT:
-// - Android emulator: http://10.0.2.2:5000
-// - iOS simulator: http://localhost:5000
-// - Physical phone: http://YOUR_COMPUTER_IPV4:5000
-// Replace the value below with your computer's IPv4 address when testing on a phone.
-export const API_BASE_URL = 'http://192.168.0.7:8082';
+// Android emulator: http://10.0.2.2:8082
+// Physical phone: use your computer's LAN IPv4 address.
+export const API_BASE_URL = 'http://192.168.0.3:8082';
 
 const TOKEN_KEY = '@sai/authToken';
 const USER_KEY = '@sai/authUser';
@@ -26,6 +23,16 @@ export type AuthUser = {
   specialization?: string;
   bio?: string;
 };
+
+export class ApiRequestError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+  }
+}
 
 export async function saveAuth(token: string, user: AuthUser) {
   await AsyncStorage.multiSet([
@@ -79,7 +86,29 @@ export async function apiRequest<T>(
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.message || `Request failed (${response.status})`);
+    throw new ApiRequestError(
+      data.message || `Request failed (${response.status})`,
+      response.status
+    );
   }
   return data as T;
+}
+
+export type AssessmentVerificationResponse = {
+  message: string;
+  verificationToken: string;
+  test: string;
+};
+
+export async function verifyAssessmentFace(
+  test: string,
+  faceImage: string
+): Promise<AssessmentVerificationResponse> {
+  return apiRequest<AssessmentVerificationResponse>(
+    '/api/athletes/assessment-verification',
+    {
+      method: 'POST',
+      body: { test, faceImage },
+    }
+  );
 }

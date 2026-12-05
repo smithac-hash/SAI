@@ -14,9 +14,15 @@ import { useCameraPermissions } from 'expo-camera';
 import { PoseCameraView } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
-type TestPhase = 'ready' | 'countdown' | 'running' | 'completed';
+type TestPhase = 'ready' | 'countdown' | 'running' | 'identity-paused' | 'completed';
 type JumpStage = 'grounded' | 'airborne' | 'landing';
+
+const ASSESSMENT_NAME = 'Vertical Jump';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
@@ -68,7 +74,14 @@ export default function VerticalJumpScreen() {
   const [cameraError, setCameraError] = useState('');
   const [debugInfo, setDebugInfo] = useState('Waiting for test to start');
 
-  const phaseRef = useRef<TestPhase>('ready');
+  const phaseRef = useRef<TestPhase>('ready');  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<TestPhase | null>(null);
+
   const stageRef = useRef<JumpStage>('grounded');
 
   const baselineHipRef = useRef<number | null>(null);
@@ -102,11 +115,71 @@ export default function VerticalJumpScreen() {
   };
 
   // Save the completed test.
+
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (!['countdown', 'running'].includes(current as any)) return;
+    pausedFromPhaseRef.current = current as any;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    setPoseStatus('Assessment paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const current = phaseRef.current;
+    if (!['countdown', 'running'].includes(current as any) && current !== 'identity-paused') return;
+    if (verifyingFaceRef.current) return;
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      setIdentityStatus('verified');
+      setIdentityMessage(phaseRef.current === 'identity-paused'
+        ? 'Identity confirmed. Press Resume to continue.'
+        : 'Identity confirmed. Monitoring continues.');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401 &&
+          error.message.toLowerCase().includes('face did not match')) {
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected.');
+        pauseForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Face the camera.');
+        const last = lastVerifiedAtRef.current;
+        if (last !== null && Date.now() - last >= FACE_MISSING_GRACE_MS) {
+          pauseForIdentity('Your face has not been verifiable for 3 seconds. Face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    const pausedFor = pauseStartedAtRef.current === null ? 0 : Date.now() - pauseStartedAtRef.current;
+    if (startTimeRef.current !== null) startTimeRef.current += pausedFor;
+    if (attemptStartRef.current !== null) attemptStartRef.current += pausedFor;
+    if (jumpStartRef.current !== null) jumpStartRef.current += pausedFor;
+    if (rearmDeadlineRef.current > 0) rearmDeadlineRef.current += pausedFor;
+    pauseStartedAtRef.current = null;
+    const next = pausedFromPhaseRef.current;
+    if (!next) return;
+    phaseRef.current = next;
+    setPhase(next);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    setPoseStatus(next === 'running' ? 'Assessment resumed. Continue your jumps.' : 'Get ready!');
+  };
+
   const finishTest = () => {
-    if (
-      phaseRef.current === 'completed' ||
-      phaseRef.current === 'ready'
-    ) {
+    if (phaseRef.current !== 'countdown' && phaseRef.current !== 'running') return;
+    if (!verificationTokenRef.current) {
+      setPoseStatus('Identity verification is required before saving this result.');
       return;
     }
 
@@ -126,6 +199,7 @@ export default function VerticalJumpScreen() {
       test: 'Vertical Jump',
       value: bestJumpRef.current,
       unit: 'cm',
+      verificationToken: verificationTokenRef.current,
       details: {
         bestJumpHeight: bestJumpRef.current,
         totalJumps: jumpCountRef.current,
@@ -178,7 +252,7 @@ export default function VerticalJumpScreen() {
     const points = frame.landmarks;
     const currentPhase = phaseRef.current;
 
-    if (currentPhase === 'completed') return;
+    if (currentPhase === 'completed' || currentPhase === 'identity-paused') return;
 
     if (!points || points.length < 29) {
       setPoseStatus('Position your full body in the frame');
@@ -422,14 +496,24 @@ export default function VerticalJumpScreen() {
 
     stageRef.current = 'grounded';
 
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
     phaseRef.current = 'countdown';
     setPhase('countdown');
-    setPoseStatus('Get ready!');
+    setPoseStatus('Waiting for identity confirmation...');
   };
 
   const resetTest = () => {
     phaseRef.current = 'ready';
     setPhase('ready');
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('idle');
+    setIdentityMessage('');
 
     setJumpHeight(null);
     setBestJump(0);
@@ -469,7 +553,7 @@ export default function VerticalJumpScreen() {
 
   // Countdown and individual 10-second attempt timer.
   useEffect(() => {
-    if (phase !== 'countdown' && phase !== 'running') {
+    if ((phase !== 'countdown' && phase !== 'running') || identityStatus !== 'verified') {
       return;
     }
 
@@ -514,7 +598,7 @@ export default function VerticalJumpScreen() {
     }, 200);
 
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   const viewResults = () => {
     router.push({
@@ -570,6 +654,9 @@ export default function VerticalJumpScreen() {
               cameraFacing="front"
               frameLimit={30}
               callbackFps={30}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               onLandmark={handlePose}
               onInferenceError={error => {
                 setCameraError(error.code);
@@ -660,6 +747,7 @@ export default function VerticalJumpScreen() {
                   ? `${poseStatus}: ${cameraError}`
                   : poseStatus}
               </Text>
+              <Text style={styles.statusText}>{identityMessage}</Text>
             </View>
 
             {phase === 'running' && (
@@ -686,6 +774,12 @@ export default function VerticalJumpScreen() {
                   {jumpHeight} cm
                 </Text>
               </View>
+            )}
+
+            {phase === 'identity-paused' && identityStatus === 'verified' && (
+              <Pressable style={styles.primaryButton} onPress={resumeTest}>
+                <Text style={styles.primaryButtonText}>Resume Assessment</Text>
+              </Pressable>
             )}
 
             {phase === 'ready' && (

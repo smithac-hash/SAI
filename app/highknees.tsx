@@ -13,8 +13,10 @@ import { useCameraPermissions } from 'expo-camera';
 import { PoseCameraView } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
-type TestPhase = 'ready' | 'countdown' | 'running' | 'completed';
+type TestPhase = 'ready' | 'countdown' | 'running' | 'identity-paused' | 'completed';
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
@@ -29,6 +31,9 @@ type Point = {
 const COUNTDOWN_SECONDS = 3;
 const TEST_DURATION_SECONDS = 30;
 const MIN_VISIBILITY = 0.4;
+const ASSESSMENT_NAME = 'High Knees';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
 
 // Starting prototype thresholds. Validate with real camera testing.
 const LIFT_THRESHOLD = 0.12;
@@ -50,11 +55,19 @@ export default function HighKneesScreen() {
     'Waiting for camera...'
   );
   const [cameraError, setCameraError] = useState('');
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
 
   const phaseRef = useRef<TestPhase>('ready');
   const repsRef = useRef(0);
   const startTimeRef = useRef<number | null>(null);
   const finishedRef = useRef(false);
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const mismatchCountRef = useRef(0);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<'countdown' | 'running'>('running');
+  const pauseStartedAtRef = useRef<number | null>(null);
 
   const leftArmedRef = useRef(true);
   const rightArmedRef = useRef(true);
@@ -81,6 +94,11 @@ export default function HighKneesScreen() {
     repsRef.current = 0;
     startTimeRef.current = null;
     finishedRef.current = false;
+    verificationTokenRef.current = null;
+    verifyingFaceRef.current = false;
+    mismatchCountRef.current = 0;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
 
     leftArmedRef.current = true;
     rightArmedRef.current = true;
@@ -95,6 +113,82 @@ export default function HighKneesScreen() {
     setRightLifted(false);
   };
 
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (current !== 'countdown' && current !== 'running') return;
+
+    pausedFromPhaseRef.current = current;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    updateStatus('Assessment paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const currentPhase = phaseRef.current;
+    if (
+      currentPhase !== 'countdown' &&
+      currentPhase !== 'running' &&
+      currentPhase !== 'identity-paused'
+    ) return;
+    if (verifyingFaceRef.current) return;
+
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      mismatchCountRef.current = 0;
+      setIdentityStatus('verified');
+      setIdentityMessage(
+        phaseRef.current === 'identity-paused'
+          ? 'Identity confirmed. Press Resume to continue.'
+          : 'Identity confirmed. Monitoring continues during the assessment.'
+      );
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.status === 401 &&
+        error.message.toLowerCase().includes('face did not match')
+      ) {
+        mismatchCountRef.current += 1;
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected.');
+        pauseForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Turn towards the camera when possible.');
+        const lastVerified = lastVerifiedAtRef.current;
+        if (
+          lastVerified !== null &&
+          Date.now() - lastVerified >= FACE_MISSING_GRACE_MS
+        ) {
+          pauseForIdentity('Your face has not been verifiable for 30 seconds. Please face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    const pausedFor = pauseStartedAtRef.current === null
+      ? 0
+      : Date.now() - pauseStartedAtRef.current;
+    if (pausedFromPhaseRef.current === 'running' && startTimeRef.current !== null) {
+      startTimeRef.current += pausedFor;
+    }
+    pauseStartedAtRef.current = null;
+    const nextPhase = pausedFromPhaseRef.current;
+    phaseRef.current = nextPhase;
+    setPhase(nextPhase);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    updateStatus(nextPhase === 'running' ? 'High Knees in progress!' : 'Get ready for High Knees!');
+  };
+
   const finishTest = async () => {
     if (
       phaseRef.current !== 'running' &&
@@ -104,6 +198,10 @@ export default function HighKneesScreen() {
     }
 
     if (finishedRef.current) return;
+    if (!verificationTokenRef.current) {
+      updateStatus('Identity verification is required before saving this result.');
+      return;
+    }
 
     finishedRef.current = true;
     phaseRef.current = 'completed';
@@ -130,6 +228,7 @@ export default function HighKneesScreen() {
         test: 'High Knees',
         value: repsRef.current,
         unit: 'reps',
+        verificationToken: verificationTokenRef.current,
         details: {
           durationSeconds: duration,
           totalRepetitions: repsRef.current,
@@ -248,10 +347,14 @@ export default function HighKneesScreen() {
     setRemainingSeconds(TEST_DURATION_SECONDS);
     setCameraError('');
 
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
     phaseRef.current = 'countdown';
     setPhase('countdown');
 
-    updateStatus('Get ready for High Knees!');
+    updateStatus('Waiting for identity confirmation before starting...');
   };
 
   const resetTest = () => {
@@ -262,12 +365,15 @@ export default function HighKneesScreen() {
 
     phaseRef.current = 'ready';
     setPhase('ready');
+    setIdentityStatus('idle');
+    setIdentityMessage('');
+    verificationTokenRef.current = null;
 
     updateStatus('Ready. Position yourself in front of the camera.');
   };
 
   useEffect(() => {
-    if (phase !== 'countdown') return;
+    if (phase !== 'countdown' || identityStatus !== 'verified') return;
 
     const interval = setInterval(() => {
       setCountdown(previous => {
@@ -288,7 +394,7 @@ export default function HighKneesScreen() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   useEffect(() => {
     if (phase !== 'running') return;
@@ -380,6 +486,9 @@ export default function HighKneesScreen() {
               cameraFacing="front"
               frameLimit={30}
               callbackFps={20}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               onLandmark={handlePose}
               onInferenceError={error => {
                 setCameraError(error.code);
@@ -402,6 +511,7 @@ export default function HighKneesScreen() {
         <View style={styles.statusCard}>
           <Text style={styles.sectionTitle}>Pose status</Text>
           <Text style={styles.statusText}>{poseStatus}</Text>
+          {!!identityMessage && <Text style={styles.statusText}>{identityMessage}</Text>}
 
           <View style={styles.measurementRow}>
             <View style={[
@@ -455,6 +565,12 @@ export default function HighKneesScreen() {
             onPress={startTest}
           >
             <Text style={styles.buttonText}>Start High Knees</Text>
+          </Pressable>
+        )}
+
+        {phase === 'identity-paused' && identityStatus === 'verified' && (
+          <Pressable style={styles.primaryButton} onPress={resumeTest}>
+            <Text style={styles.buttonText}>Resume Assessment</Text>
           </Pressable>
         )}
 

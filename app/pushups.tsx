@@ -14,8 +14,10 @@ import { useCameraPermissions } from 'expo-camera';
 import { PoseCameraView } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
-type TestPhase = 'ready' | 'countdown' | 'running' | 'completed';
+type TestPhase = 'ready' | 'countdown' | 'running' | 'identity-paused' | 'completed';
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
@@ -32,6 +34,9 @@ const MIN_VISIBILITY = 0.4;
 const REQUIRED_VALID_FRAMES = 3;
 const POSTURE_GRACE_MS = 1500;
 const REP_COOLDOWN_MS = 350;
+const ASSESSMENT_NAME = 'Push-ups';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
 
 // Initial prototype thresholds. Validate with real users and camera positions.
 const TOP_ELBOW_ANGLE = 150;
@@ -52,8 +57,15 @@ export default function PushupsScreen() {
 
   const [poseStatus, setPoseStatus] = useState('Waiting for camera...');
   const [cameraError, setCameraError] = useState('');
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
 
   const phaseRef = useRef<TestPhase>('ready');
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<'countdown' | 'running'>('running');
+  const pauseStartedAtRef = useRef<number | null>(null);
 
   const repCountRef = useRef(0);
   const validFramesRef = useRef(0);
@@ -115,6 +127,62 @@ export default function PushupsScreen() {
     );
   };
 
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (current !== 'countdown' && current !== 'running') return;
+    pausedFromPhaseRef.current = current;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    updateStatus('Push-ups assessment paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const current = phaseRef.current;
+    if (current !== 'countdown' && current !== 'running' && current !== 'identity-paused') return;
+    if (verifyingFaceRef.current) return;
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      setIdentityStatus('verified');
+      setIdentityMessage(phaseRef.current === 'identity-paused'
+        ? 'Identity confirmed. Press Resume to continue.'
+        : 'Identity confirmed. Monitoring continues during the assessment.');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401 && error.message.toLowerCase().includes('face did not match')) {
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected.');
+        pauseForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Turn towards the camera when possible.');
+        const lastVerified = lastVerifiedAtRef.current;
+        if (lastVerified !== null && Date.now() - lastVerified >= FACE_MISSING_GRACE_MS) {
+          pauseForIdentity('Your face has not been verifiable for 3 seconds. Please face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    const pausedFor = pauseStartedAtRef.current === null ? 0 : Date.now() - pauseStartedAtRef.current;
+    if (pausedFromPhaseRef.current === 'running' && testStartTimeRef.current !== null) {
+      testStartTimeRef.current += pausedFor;
+    }
+    pauseStartedAtRef.current = null;
+    phaseRef.current = pausedFromPhaseRef.current;
+    setPhase(pausedFromPhaseRef.current);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    updateStatus('Push-ups assessment resumed.');
+  };
+
   const resetDetection = () => {
     repCountRef.current = 0;
     validFramesRef.current = 0;
@@ -138,8 +206,14 @@ export default function PushupsScreen() {
   const finishTest = () => {
     if (
       phaseRef.current === 'completed' ||
-      phaseRef.current === 'ready'
+      phaseRef.current === 'ready' ||
+      phaseRef.current === 'identity-paused'
     ) {
+      return;
+    }
+
+    if (!verificationTokenRef.current) {
+      updateStatus('Identity verification is required before saving this result.');
       return;
     }
 
@@ -168,6 +242,7 @@ export default function PushupsScreen() {
     void saveResult({
       test: 'Push-ups',
       value: repCountRef.current,
+      verificationToken: verificationTokenRef.current,
       unit: 'reps',
       details: {
         repetitions: repCountRef.current,
@@ -206,7 +281,8 @@ export default function PushupsScreen() {
     if (
       phaseRef.current === 'completed' ||
       phaseRef.current === 'ready' ||
-      phaseRef.current === 'countdown'
+      phaseRef.current === 'countdown' ||
+      phaseRef.current === 'identity-paused'
     ) {
       return;
     }
@@ -376,6 +452,11 @@ export default function PushupsScreen() {
 
   const startTest = () => {
     resetDetection();
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
 
     setCountdown(COUNTDOWN_SECONDS);
     setCameraError('');
@@ -389,6 +470,11 @@ export default function PushupsScreen() {
   };
 
   const resetTest = () => {
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('idle');
+    setIdentityMessage('');
     phaseRef.current = 'ready';
     setPhase('ready');
 
@@ -409,6 +495,7 @@ export default function PushupsScreen() {
     ) {
       return;
     }
+    if (identityStatus !== 'verified') return;
 
     const timer = setInterval(() => {
       if (phaseRef.current === 'countdown') {
@@ -441,7 +528,7 @@ export default function PushupsScreen() {
     }, 200);
 
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   const formatTime = (seconds: number) => {
     const minutes = Math.floor(seconds / 60);
@@ -509,6 +596,9 @@ export default function PushupsScreen() {
               cameraFacing="front"
               frameLimit={30}
               callbackFps={20}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               onLandmark={handlePose}
               onInferenceError={error => {
                 setCameraError(error.code);
@@ -540,7 +630,9 @@ export default function PushupsScreen() {
             {/* TIMER */}
             <View style={styles.timerCard}>
               <Text style={styles.timerLabel}>
-                {phase === 'countdown'
+                {phase === 'identity-paused'
+                  ? 'PAUSED FOR IDENTITY CHECK'
+                  : phase === 'countdown'
                   ? 'GET READY'
                   : phase === 'completed'
                     ? 'TOTAL DURATION'
@@ -597,6 +689,7 @@ export default function PushupsScreen() {
                   ? `${poseStatus}: ${cameraError}`
                   : poseStatus}
               </Text>
+              {!!identityMessage && <Text style={styles.statusText}>{identityMessage}</Text>}
             </View>
 
             {/* CONTROLS */}
@@ -608,6 +701,12 @@ export default function PushupsScreen() {
                 <Text style={styles.primaryButtonText}>
                   Start Push-ups Test
                 </Text>
+              </Pressable>
+            )}
+
+            {phase === 'identity-paused' && identityStatus === 'verified' && (
+              <Pressable style={styles.primaryButton} onPress={resumeTest}>
+                <Text style={styles.primaryButtonText}>Resume Test</Text>
               </Pressable>
             )}
 

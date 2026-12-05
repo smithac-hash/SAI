@@ -13,8 +13,14 @@ import { useCameraPermissions } from 'expo-camera';
 import { PoseCameraView } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
 
-type TestPhase = 'ready' | 'countdown' | 'running' | 'completed';
+type TestPhase = 'ready' | 'countdown' | 'running' | 'identity-paused' | 'completed';
+
+const ASSESSMENT_NAME = 'Wall Sit';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
@@ -49,7 +55,14 @@ export default function WallSitScreen() {
   const [poseStatus, setPoseStatus] = useState('Waiting for camera...');
   const [cameraError, setCameraError] = useState('');
 
-  const phaseRef = useRef<TestPhase>('ready');
+  const phaseRef = useRef<TestPhase>('ready');  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const pausedFromPhaseRef = useRef<TestPhase | null>(null);
+
   const validFramesRef = useRef(0);
   const holdStartTimeRef = useRef<number | null>(null);
   const invalidSinceRef = useRef<number | null>(null);
@@ -111,8 +124,73 @@ export default function WallSitScreen() {
     setTorsoDeviation(null);
   };
 
+
+  const pauseForIdentity = (message: string) => {
+    const current = phaseRef.current;
+    if (!['countdown', 'running'].includes(current as any)) return;
+    pausedFromPhaseRef.current = current as any;
+    pauseStartedAtRef.current = Date.now();
+    phaseRef.current = 'identity-paused';
+    setPhase('identity-paused');
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    updateStatus('Assessment paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    const current = phaseRef.current;
+    if (!['countdown', 'running'].includes(current as any) && current !== 'identity-paused') return;
+    if (verifyingFaceRef.current) return;
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      setIdentityStatus('verified');
+      setIdentityMessage(phaseRef.current === 'identity-paused'
+        ? 'Identity confirmed. Press Resume to continue.'
+        : 'Identity confirmed. Monitoring continues.');
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401 &&
+          error.message.toLowerCase().includes('face did not match')) {
+        setIdentityStatus('mismatch');
+        setIdentityMessage('A different face was detected.');
+        pauseForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Face the camera.');
+        const last = lastVerifiedAtRef.current;
+        if (last !== null && Date.now() - last >= FACE_MISSING_GRACE_MS) {
+          pauseForIdentity('Your face has not been verifiable for 3 seconds. Face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeTest = () => {
+    if (phaseRef.current !== 'identity-paused' || identityStatus !== 'verified') return;
+    const pausedFor = pauseStartedAtRef.current === null ? 0 : Date.now() - pauseStartedAtRef.current;
+    if (pausedFromPhaseRef.current === 'running') {
+      if (holdStartTimeRef.current !== null) holdStartTimeRef.current += pausedFor;
+      if (invalidSinceRef.current !== null) invalidSinceRef.current += pausedFor;
+    }
+    pauseStartedAtRef.current = null;
+    const next = pausedFromPhaseRef.current;
+    if (!next) return;
+    phaseRef.current = next;
+    setPhase(next);
+    setIdentityMessage('Identity confirmed. Assessment resumed.');
+    updateStatus(next === 'running' ? 'Great! Keep holding your Wall Sit.' : 'Get into your Wall Sit position.');
+  };
+
   const finishTest = async () => {
-    if (phaseRef.current === 'completed') return;
+    if (phaseRef.current !== 'countdown' && phaseRef.current !== 'running') return;
+    if (!verificationTokenRef.current) {
+      updateStatus('Identity verification is required before saving this result.');
+      return;
+    }
 
     phaseRef.current = 'completed';
     setPhase('completed');
@@ -129,6 +207,7 @@ export default function WallSitScreen() {
         test: 'Wall Sit',
         value: duration,
         unit: 'seconds',
+        verificationToken: verificationTokenRef.current,
         details: {
           holdDurationSeconds: duration,
           finalKneeAngle: kneeAngleRef.current ?? 'Not detected',
@@ -290,6 +369,11 @@ export default function WallSitScreen() {
     setElapsedSeconds(0);
     setCountdown(COUNTDOWN_SECONDS);
     setCameraError('');
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    pauseStartedAtRef.current = null;
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
 
     phaseRef.current = 'countdown';
     setPhase('countdown');
@@ -303,11 +387,15 @@ export default function WallSitScreen() {
 
     phaseRef.current = 'ready';
     setPhase('ready');
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    setIdentityStatus('idle');
+    setIdentityMessage('');
     updateStatus('Ready. Position yourself sideways to the camera.');
   };
 
   useEffect(() => {
-    if (phase !== 'countdown') return;
+    if (phase !== 'countdown' || identityStatus !== 'verified') return;
 
     const interval = setInterval(() => {
       setCountdown(previous => {
@@ -324,10 +412,10 @@ export default function WallSitScreen() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   useEffect(() => {
-    if (phase !== 'running') return;
+    if (phase !== 'running' || identityStatus !== 'verified') return;
 
     const interval = setInterval(() => {
       const start = holdStartTimeRef.current;
@@ -340,7 +428,7 @@ export default function WallSitScreen() {
     }, 200);
 
     return () => clearInterval(interval);
-  }, [phase]);
+  }, [phase, identityStatus]);
 
   const formatTime = (seconds: number) => {
     const minutes = Math.floor(seconds / 60);
@@ -407,6 +495,9 @@ export default function WallSitScreen() {
               cameraFacing="front"
               frameLimit={30}
               callbackFps={20}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               onLandmark={handlePose}
               onInferenceError={error => {
                 setCameraError(error.code);
@@ -429,6 +520,7 @@ export default function WallSitScreen() {
         <View style={styles.statusCard}>
           <Text style={styles.sectionTitle}>Status</Text>
           <Text style={styles.statusText}>{poseStatus}</Text>
+          <Text style={styles.statusText}>{identityMessage}</Text>
 
           <View style={styles.measurementRow}>
             <View style={styles.measurement}>
@@ -468,6 +560,12 @@ export default function WallSitScreen() {
         {phase === 'ready' && permission?.granted && (
           <Pressable style={styles.primaryButton} onPress={startTest}>
             <Text style={styles.buttonText}>Start Wall Sit</Text>
+          </Pressable>
+        )}
+
+        {phase === 'identity-paused' && identityStatus === 'verified' && (
+          <Pressable style={styles.primaryButton} onPress={resumeTest}>
+            <Text style={styles.buttonText}>Resume Assessment</Text>
           </Pressable>
         )}
 

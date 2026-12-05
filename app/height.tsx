@@ -13,6 +13,12 @@ import { useCameraPermissions } from 'expo-camera';
 import { PoseCameraView } from 'expo-mediapipe-pose';
 import { router } from 'expo-router';
 import { saveResult } from '../lib/assessmentStore';
+import { ApiRequestError, verifyAssessmentFace } from '../lib/api';
+
+const ASSESSMENT_NAME = 'Height';
+const FACE_MISSING_GRACE_MS = 3_000;
+const FACE_FRAME_INTERVAL_MS = 1_000;
+type IdentityStatus = 'idle' | 'checking' | 'verified' | 'unavailable' | 'mismatch' | 'paused';
 
 type PoseFrame = Parameters<
   NonNullable<React.ComponentProps<typeof PoseCameraView>['onLandmark']>
@@ -39,12 +45,25 @@ export default function HeightScreen() {
   const [cameraError, setCameraError] = useState('');
   const [sampleCount, setSampleCount] = useState(0);
   const [estimatedHeight, setEstimatedHeight] = useState<number | null>(null);
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('idle');
+  const [identityMessage, setIdentityMessage] = useState('');
+  const [identityPaused, setIdentityPaused] = useState(false);
+
 
   const scanningRef = useRef(false);
   const samplesRef = useRef<number[]>([]);
+  const verificationTokenRef = useRef<string | null>(null);
+  const verifyingFaceRef = useRef(false);
+  const lastVerifiedAtRef = useRef<number | null>(null);
+  const verificationStartedAtRef = useRef<number | null>(null);
+  const scanRequestedRef = useRef(false);
+  const identityVerifiedRef = useRef(false);
+
 
   const finishScan = () => {
+    if (!identityVerifiedRef.current || !verificationTokenRef.current) return;
     scanningRef.current = false;
+    scanRequestedRef.current = false;
     setScanning(false);
 
     const samples = [...samplesRef.current].sort((a, b) => a - b);
@@ -80,14 +99,14 @@ export default function HeightScreen() {
   };
 
   useEffect(() => {
-    if (!scanning) return;
+    if (!scanning || identityStatus !== 'verified') return;
 
     const timeout = setTimeout(() => {
       if (scanningRef.current) finishScan();
     }, 10000);
 
     return () => clearTimeout(timeout);
-  }, [scanning]);
+  }, [scanning, identityStatus]);
 
   const handlePose = (frame: PoseFrame) => {
     const landmarks = frame.worldLandmarks as unknown as
@@ -133,7 +152,7 @@ export default function HeightScreen() {
         : 'Body detected — ready to scan.'
     );
 
-    if (!scanningRef.current) return;
+    if (!scanningRef.current || !identityVerifiedRef.current) return;
 
     const nose = landmarks[0];
     const leftEar = landmarks[7];
@@ -176,13 +195,80 @@ const heightMetres =
     setSampleCount(0);
     setEstimatedHeight(null);
     setCameraError('');
+    verificationTokenRef.current = null;
+    lastVerifiedAtRef.current = null;
+    verificationStartedAtRef.current = Date.now();
+    identityVerifiedRef.current = false;
+    scanRequestedRef.current = true;
+    scanningRef.current = false;
+    setIdentityPaused(false);
+    setIdentityStatus('checking');
+    setIdentityMessage('Checking that you are the enrolled athlete...');
+    setScanning(true);
+    setPoseStatus('Waiting for identity confirmation before measuring.');
+  };
+
+  const pauseScanForIdentity = (message: string) => {
+    if (!scanRequestedRef.current || identityPaused) return;
+    scanningRef.current = false;
+    setScanning(false);
+    setIdentityPaused(true);
+    setIdentityStatus('paused');
+    setIdentityMessage(message);
+    setPoseStatus('Height scan paused for identity verification.');
+  };
+
+  const handleFaceFrame = async (frame: { imageBase64: string }) => {
+    if (!scanRequestedRef.current || verifyingFaceRef.current) return;
+    verifyingFaceRef.current = true;
+    try {
+      const result = await verifyAssessmentFace(ASSESSMENT_NAME, frame.imageBase64);
+      verificationTokenRef.current = result.verificationToken;
+      lastVerifiedAtRef.current = Date.now();
+      identityVerifiedRef.current = true;
+      setIdentityStatus('verified');
+      setIdentityMessage(identityPaused
+        ? 'Identity confirmed. Press Resume Scan to continue.'
+        : 'Identity confirmed. Monitoring continues during the scan.');
+      if (!identityPaused && scanRequestedRef.current) {
+        scanningRef.current = true;
+        setPoseStatus('Measuring — stand straight and keep still.');
+      }
+    } catch (error) {
+      identityVerifiedRef.current = false;
+      if (error instanceof ApiRequestError && error.status === 401 &&
+          error.message.toLowerCase().includes('face did not match')) {
+        setIdentityStatus('mismatch');
+        pauseScanForIdentity('A different person appears to be using this assessment.');
+      } else {
+        setIdentityStatus('unavailable');
+        setIdentityMessage('Face not clearly visible. Face the camera.');
+        const last = lastVerifiedAtRef.current ?? verificationStartedAtRef.current;
+        if (last !== null && Date.now() - last >= FACE_MISSING_GRACE_MS) {
+          pauseScanForIdentity('Your face has not been verifiable for 3 seconds. Face the camera to resume.');
+        }
+      }
+    } finally {
+      verifyingFaceRef.current = false;
+    }
+  };
+
+  const resumeScan = () => {
+    if (!identityPaused || identityStatus !== 'verified' || !scanRequestedRef.current) return;
+    identityVerifiedRef.current = true;
     scanningRef.current = true;
     setScanning(true);
+    setIdentityPaused(false);
+    setIdentityMessage('Identity confirmed. Height scan resumed.');
     setPoseStatus('Measuring — stand straight and keep still.');
   };
 
   const handleSave = async () => {
     if (estimatedHeight === null) return;
+    if (!verificationTokenRef.current) {
+      Alert.alert('Identity verification required', 'Verify your identity before saving this height measurement.');
+      return;
+    }
 
     setSaving(true);
 
@@ -191,6 +277,7 @@ const heightMetres =
         test: 'Height',
         value: estimatedHeight,
         unit: 'cm',
+        verificationToken: verificationTokenRef.current,
         details: {
           measurementMethod: 'Camera-based MediaPipe pose estimate',
           measurementType: 'Estimated standing body height',
@@ -274,6 +361,9 @@ const heightMetres =
                 minVisibility: 0.6,
                 bodyParts: ['torso', 'leftLeg', 'rightLeg'],
               }}
+              faceMonitoringEnabled
+              faceFrameIntervalMs={FACE_FRAME_INTERVAL_MS}
+              onFaceFrame={handleFaceFrame}
               onLandmark={handlePose}
               onInferenceError={(error) => {
                 setCameraError(error.code);
@@ -306,9 +396,10 @@ const heightMetres =
                   ? `${poseStatus}: ${cameraError}`
                   : poseStatus}
               </Text>
+              <Text style={styles.statusText}>{identityMessage}</Text>
             </View>
 
-            {scanning && (
+            {scanning && identityStatus === 'verified' && (
               <View style={styles.sampleCard}>
                 <ActivityIndicator color="#14213D" />
                 <Text style={styles.sampleText}>
@@ -317,7 +408,13 @@ const heightMetres =
               </View>
             )}
 
-            {!scanning && (
+            {identityPaused && identityStatus === 'verified' && (
+              <Pressable style={styles.primaryButton} onPress={resumeScan}>
+                <Text style={styles.primaryButtonText}>Resume Scan</Text>
+              </Pressable>
+            )}
+
+            {!scanning && !identityPaused && (
               <Pressable
                 style={styles.primaryButton}
                 onPress={startScan}
