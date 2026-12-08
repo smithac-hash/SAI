@@ -19,8 +19,7 @@ router.post("/register", async (req, res, next) => {
       gender,
       weight,
       organization,
-      specialization,
-      faceImage
+      specialization
     } = req.body;
 
     if (!name || !email || !password || !role) {
@@ -30,7 +29,9 @@ router.post("/register", async (req, res, next) => {
     }
 
     if (!["athlete", "coach"].includes(role)) {
-      return res.status(400).json({ message: "Invalid account role." });
+      return res.status(400).json({
+        message: "Invalid account role."
+      });
     }
 
     if (password.length < 8) {
@@ -41,7 +42,10 @@ router.post("/register", async (req, res, next) => {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const existingUser = await User.findOne({ email: normalizedEmail });
+    const existingUser = await User.findOne({
+      email: normalizedEmail
+    });
+
     if (existingUser) {
       return res.status(409).json({
         message: "An account with this email already exists."
@@ -62,17 +66,9 @@ router.post("/register", async (req, res, next) => {
       specialization
     });
 
-    // New athlete accounts must enroll a face during registration.
-    if (role === "athlete") {
-      if (!faceImage) {
-        return res.status(400).json({
-          message: "A face photo is required for athlete registration."
-        });
-      }
-
-      user.faceTemplate = await enrollFace(faceImage);
-      user.faceEnrolledAt = new Date();
-    }
+    // Face enrollment is deferred until after account registration.
+    // This allows registration to work when the Python face service
+    // is not deployed alongside the Node backend.
 
     await user.save();
 
@@ -88,6 +84,7 @@ router.post("/register", async (req, res, next) => {
         message: "An account with this email already exists."
       });
     }
+
     return next(error);
   }
 });
@@ -110,7 +107,6 @@ router.post("/enroll-face", async (req, res, next) => {
       role: "athlete"
     }).select("+passwordHash +faceTemplate");
 
-    // Use the same response for an unknown account and a wrong password.
     if (!user) {
       return res.status(401).json({
         message: "Invalid email or password."
@@ -128,14 +124,12 @@ router.post("/enroll-face", async (req, res, next) => {
       });
     }
 
-    // Do not allow this endpoint to overwrite an existing face template.
     if (user.faceTemplate) {
       return res.status(409).json({
         message: "A face is already enrolled for this account. Contact your administrator."
       });
     }
 
-    // The face service rejects photos with no face or multiple faces.
     const encryptedTemplate = await enrollFace(faceImage);
 
     user.faceTemplate = encryptedTemplate;
@@ -147,7 +141,6 @@ router.post("/enroll-face", async (req, res, next) => {
       message: "Face enrollment completed. You can now log in."
     });
   } catch (error) {
-    // Face processing/validation errors should be returned to the app.
     if (
       error.message &&
       (
@@ -157,7 +150,9 @@ router.post("/enroll-face", async (req, res, next) => {
         error.message.includes("Local face service")
       )
     ) {
-      return res.status(422).json({ message: error.message });
+      return res.status(422).json({
+        message: error.message
+      });
     }
 
     return next(error);
@@ -206,14 +201,16 @@ router.post("/login", async (req, res, next) => {
         });
       }
 
-      // Never enroll a face automatically during login.
       if (!user.faceTemplate) {
         return res.status(403).json({
           message: "Face enrollment is required. Please enroll your face first."
         });
       }
 
-      const matched = await verifyFace(faceImage, user.faceTemplate);
+      const matched = await verifyFace(
+        faceImage,
+        user.faceTemplate
+      );
 
       if (!matched) {
         return res.status(401).json({
@@ -239,7 +236,9 @@ router.post("/login", async (req, res, next) => {
         error.message.includes("Local face service")
       )
     ) {
-      return res.status(422).json({ message: error.message });
+      return res.status(422).json({
+        message: error.message
+      });
     }
 
     return next(error);
@@ -247,8 +246,14 @@ router.post("/login", async (req, res, next) => {
 });
 
 // Get the currently authenticated user's public profile
-router.get("/me", require("../middleware/auth").protect, async (req, res) => {
-  return res.json({ user: publicUser(req.user) });
-});
+router.get(
+  "/me",
+  require("../middleware/auth").protect,
+  async (req, res) => {
+    return res.json({
+      user: publicUser(req.user)
+    });
+  }
+);
 
 module.exports = router;
