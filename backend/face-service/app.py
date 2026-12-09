@@ -7,15 +7,14 @@ import numpy as np
 from flask import Flask, jsonify, request
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
 DETECTOR_PATH = os.path.join(
     BASE_DIR, "models", "face_detection_yunet_2023mar.onnx"
 )
-
 RECOGNIZER_PATH = os.path.join(
     BASE_DIR, "models", "face_recognition_sface_2021dec.onnx"
 )
 
+# Lower threshold than the previous 0.8 to handle phone-camera compression.
 FACE_SCORE_THRESHOLD = 0.55
 NMS_THRESHOLD = 0.30
 
@@ -61,6 +60,7 @@ def decode_image(value):
     if not isinstance(value, str):
         raise ValueError("A face photo is required.")
 
+    # Accept either raw base64 or a data URL.
     if value.startswith("data:image/"):
         try:
             value = value.split(",", 1)[1]
@@ -96,6 +96,10 @@ def decode_image(value):
 
 
 def make_image_variants(image):
+    """
+    Try the original image, its mirror, and common camera rotations.
+    Each variant stays paired with its own detection coordinates.
+    """
     return [
         ("original", np.ascontiguousarray(image)),
         ("mirrored", np.ascontiguousarray(cv2.flip(image, 1))),
@@ -121,6 +125,10 @@ def make_image_variants(image):
 
 
 def detect_best_face(image):
+    """
+    Return the best detection and the exact image orientation
+    on which its coordinates were produced.
+    """
     best = None
 
     for variant_name, variant in make_image_variants(image):
@@ -159,7 +167,7 @@ def detect_best_face(image):
 def health():
     return jsonify({
         "status": "ok",
-        "service": "SAI face service",
+        "service": "SAI local face service",
     })
 
 
@@ -185,7 +193,6 @@ def embedding():
                 width,
                 height,
             )
-
             return jsonify({
                 "message": (
                     "The face detector could not find a face in the "
@@ -220,6 +227,7 @@ def embedding():
                 )
             }), 422
 
+        # Use the same image orientation that produced the face coordinates.
         aligned = recognizer.alignCrop(
             best["image"],
             faces[0],
@@ -232,9 +240,7 @@ def embedding():
 
         if not np.isfinite(norm) or norm == 0:
             return jsonify({
-                "message": (
-                    "Could not process this face. Please try again."
-                )
+                "message": "Could not process this face. Please try again."
             }), 422
 
         normalized = (feature / norm).tolist()
@@ -250,26 +256,22 @@ def embedding():
 
     except Exception:
         app.logger.exception("Face embedding failed")
-
         return jsonify({
-            "message": "Face processing failed. Check the service logs."
+            "message": "Face processing failed. Check the Python terminal."
         }), 500
 
 
 @app.errorhandler(413)
 def request_too_large(_error):
     return jsonify({
-        "message": (
-            "The uploaded photo is too large. Please retake the photo."
-        )
+        "message": "The uploaded photo is too large. Please retake it."
     }), 413
 
 
 if __name__ == "__main__":
     load_models()
-
     app.run(
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT", 5001)),
+        host="127.0.0.1",
+        port=5001,
         debug=False,
     )

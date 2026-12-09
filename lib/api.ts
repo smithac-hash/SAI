@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Android emulator: http://10.0.2.2:8082
 // Physical phone: use your computer's LAN IPv4 address.
-export const API_BASE_URL = 'https://sai-backend-46oj.onrender.com';
+export const API_BASE_URL = 'http://192.168.0.7:8082';
 
 const TOKEN_KEY = '@sai/authToken';
 const USER_KEY = '@sai/authUser';
